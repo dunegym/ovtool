@@ -35,7 +35,7 @@ pip install -e ".[test]"
 pytest
 ```
 
-The suite (~200 tests) exercises ovtool's own logic — registry gating, RAG
+The suite (~210 tests) exercises ovtool's own logic — registry gating, RAG
 chunking / storage / retrieval (with a stub embedder), text extraction,
 quant-config building, CLI wiring and the webui/serve handler plumbing — so
 it needs **no models and no GPU/NPU**. CI runs it on every push and pull
@@ -101,7 +101,7 @@ variants are available locally (`*`), without the convert command examples:
 
 - asymmetric INT4 LLMs on NPU (symmetric INT4 required)
 - diffusion or VLM pipelines on NPU (unsupported/hang in testing)
-- image inputs for Qwen3-VL / Qwen3.5 on the current openvino-genai release
+- image inputs for the 0.8B–2B Qwen3-VL / Qwen3.5 models on the current openvino-genai release
 - `--max-new-tokens` exceeding the NPU static response budget (warning)
 
 **`local`** lists every model found on disk with its path and size.
@@ -253,7 +253,7 @@ is not loopback. Tabs:
 
 - **Chat tab** — pick an llm/vlm variant + device, Load, then multi-turn chat
   with SSE streaming, sampling params and token usage; VLM models can take
-  image attachments (subject to the same GenAI image-input limitation)
+  image attachments (except the registry's text-only entries)
 - **Image tab** — pick a diffusion variant, generate with prompt / size /
   steps / guidance / seed controls; segmented loading (`TE,DENOISE,VAE`, e.g.
   `NPU,NPU,GPU`) fixes static geometry at load time, mirroring `--devices`
@@ -459,12 +459,12 @@ ovtool/
 - **BAAI/bge-m3** (fp16 + int8, 568M multilingual): ✅ CLS pooling auto-applied; en 0.78 vs 0.33; cross-lingual zh query → zh doc 0.79 / en doc 0.56 / irrelevant 0.35; int8 matches fp16; 8192-token context; CPU + iGPU
 - **ASR — openai/whisper-small** (fp16 + int8 via the new `convert asr`): ✅ TTS→ASR round-trip against our SpeechT5 output is verbatim-exact on fp16/int8 × CPU/iGPU; int8 iGPU 6.9× realtime (fp16 CPU 2.8×); `--timestamps` segments, `--task translate`, stereo-48k auto-resample all verified; new `ovtool asr` command routes through `ASRPipeline` (falls back to `WhisperPipeline` on older GenAI)
 - **google/gemma-4-E2B-it** (VLM, effective-2B MatFormer with per-layer embeddings, full five-variant ladder): ✅ text (en+zh) and **image input** verified on int4-asym-g128 — ~26 tok/s CPU, ~20 tok/s GPU with 0.5s TTFT; the repo's own `chat_template.jinja` (tool-calling capable) renders fine in GenAI
-- The `vlm` multimodal path is implemented per the official openvino-genai API; image+text inference was not verified end-to-end (see known limitations)
+- **VLM image input** (`ovtool vlm -i` and WebUI attachments): ✅ verified end-to-end on iGPU with a synthetic test picture — Gemma-4-E2B-it, **Qwen3-VL-4B and Qwen3.5-4B (all five variants each)** and Qwen2-VL-2B name the shapes and their colors (Qwen3-VL-4B and Qwen2-VL-2B also read the text in the picture back exactly; Qwen3.5-4B sees it but misreads individual characters); Qwen3-VL-4B int4-asym also on CPU (~14 tok/s) and int4-sym on NPU with an image (~9 tok/s warm cache). The 0.8B/2B Qwen VLMs still fail with images and stay registry-gated (known limitations #1)
 
 ## Known Limitations (measured 2026-09)
 
-1. **Image input for Qwen3-VL / Qwen3.5**: conversion succeeds, but image+text inference via `VLMPipeline` fails with `Argument shapes are inconsistent` on GenAI 2026.3.1 (reproduced at every resolution). The master branch already has dedicated `InputsEmbedderQwen3VL/Qwen3_5` implementations — waiting for the next release. **Text-only mode is unaffected.**
-2. **VLM on NPU** (re-measured 2026-09): GenAI 2026.3.1 has a real NPU VLM path (static-KV language model + `MAX_PROMPT_LEN` budget, embedder auto-fallback to CPU; chat mode replays the full history). Verified: **Qwen3-VL-2B/4B int4-sym text mode works** (`ovtool vlm -d NPU`, compile 34s/94s then cached). Two families remain broken and stay registry-blocked: **qwen3_5** (0.8B and 2B both kill the process silently during NPU compile — no Python traceback, driver recovers afterwards) and **gemma4** (compiles and generates but output is garbage on NPU while the same sym weights are correct on CPU — NPU numerics issue). Image input is blocked by the upstream GenAI shape bug on ALL devices (see #1), not NPU-specifically.
+1. **Image input for the small Qwen VLMs (Qwen3-VL-2B, Qwen3.5-0.8B / 2B)**: conversion succeeds and their 4B siblings take images on every variant, but these three fail inside `VLMPipeline` at a `Reshape` node (`minus_one_dim` empty) on GenAI 2026.3.1 and 2026.5.0.0, so the registry keeps them text-only. (The `Argument shapes are inconsistent` error previously recorded for the whole family was ovtool passing NCHW image tensors — fixed, see the implementation notes.) **Text-only mode is unaffected.**
+2. **VLM on NPU** (re-measured 2026-09): GenAI 2026.3.1 has a real NPU VLM path (static-KV language model + `MAX_PROMPT_LEN` budget, embedder auto-fallback to CPU; chat mode replays the full history). Verified: **Qwen3-VL-2B/4B int4-sym text mode works** (`ovtool vlm -d NPU`, compile 34s/94s then cached). Two families remain broken and stay registry-blocked: **qwen3_5** (0.8B and 2B both kill the process silently during NPU compile — no Python traceback, driver recovers afterwards) and **gemma4** (compiles and generates but output is garbage on NPU while the same sym weights are correct on CPU — NPU numerics issue). Image input on NPU is verified for Qwen3-VL-4B int4-sym; the small models' image failure (see #1) is not NPU-specific.
 3. **FLUX.2-klein export**: fixed by optimum-intel 2.2.0 (FLUX.2 support PR #1809 + dynamic-sequence fix #1846; the old 2.1.0 `pos_embed` tracing failure is gone). FLUX.2-klein-4B converts and generates on iGPU (1024px/8 steps ~2m06s int8 / ~2m13s int4-g64). Note the conversion env pairing: optimum-intel 2.2.0 + diffusers 0.39 (0.40 pulls an LTX2→Gemma4Unified import chain that needs unreleased transformers) + transformers 5.5.4; transformers 5.3+ drops qwen3_5 re-conversion (`pip install transformers==5.2.0` to restore — already-converted models are unaffected).
 4. **optimum version guards**: optimum-intel 2.1.0 pins stale `MAX_TRANSFORMERS_VERSION` values on newer architectures such as qwen3-vl/qwen2-vl; `convert vlm` relaxes them automatically (`_relax_stale_version_guards`). qwen3_5 additionally requires transformers==5.2.x (5.3+ removed `Qwen3_5DynamicCache`, while optimum pins `<5.6`; 5.2 satisfies both).
 5. **TTS scope of the current GenAI release** (2026.3.1): only SpeechT5 and Kokoro-82M are supported by `Text2SpeechPipeline` — **Qwen3-TTS is not** (community OpenVINO conversions exist on HF but do not run through GenAI). Kokoro zh/ja voices ship in the pack but are not supported end-to-end (G2P); non-English languages (es/fr-fr/hi/it/pt-br) require espeak-ng installed.
@@ -478,6 +478,9 @@ ovtool/
 - **openvino_tokenizers extension**: inference modules pre-`import openvino_tokenizers` to register the custom-op extension, preventing Tokenizer load failures.
 - **CLIP-style slow tokenizers** require `sentencepiece` / `tiktoken` to convert (added as dependencies).
 - The `rng_seed` generation parameter and the `ov.Tensor(N,H,W,C)` image result are adapted to the openvino-genai 2026.3 API.
+- **VLM image tensors are `[H, W, 3]` uint8, one per image**: the official `visual_language_chat` sample passes `Tensor(np.array(pic))` on every 2026.x GenAI release — no batch dimension, no channel-first transpose; GenAI resizes and normalizes itself. An NCHW `[1, 3, H, W]` tensor is read as a 1×3 picture: Gemma-4 then describes a blank image without any error, Qwen-VL fails with `Argument shapes are inconsistent`. `vlm.image_to_tensor()` is the single place that builds them (CLI and WebUI).
+- **Whisper `language` must be the wrapped token**: GenAI < 2026.4 resolves it against `lang_to_id`, whose keys come from `generation_config.json` as `<|zh|>`; plain codes are only accepted from 2026.4 on (PR #4258). `ovtool asr` wraps `--language zh` accordingly.
+- **OpenVINO >= 2026.5 lists each GPU separately** (`GPU.0`, `GPU.1`, ...) instead of a single `GPU` entry while Core still accepts the alias; `resolve_device()` accepts a device when the bare name or any `name.N` subdevice is listed, so `-d GPU` and `HETERO:GPU,CPU` keep working.
 - optimum-intel 2.1.0 does not save the converted tokenizer with `save_pretrained`, so `convert` converts and saves it via openvino-tokenizers itself.
 - **optimum-intel drops `model_kwargs` on the Python export path** (`from_pretrained(export=True)` → `_export` → `main_export` forwards no kwargs), which the SpeechT5 exporter requires for the vocoder — `convert tts` therefore calls `optimum.exporters.openvino.main_export` directly, with the library inferred per model (`transformers` vs optimum-intel's `kokoro` detection, without which the model_type-less Kokoro config crashes `AutoConfig`).
 - **In-place fp16 re-serialization fails on Windows**: `core.read_model()` keeps the original `.bin` memory-mapped, so `ov.serialize` cannot reopen the same path — serialize to a sibling `.fp16.*` file, release the model, then `os.replace` over the original.

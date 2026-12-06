@@ -241,6 +241,24 @@ def test_text_only_vlm_text_prompt_ok():
     assert not errors(check("vlm", "models/vlm/Qwen3-VL-2B/int4", "GPU", ns()))
 
 
+def test_small_qwen_vl_models_stay_text_only():
+    """Only the 0.8B-2B Qwen VLMs fail with images (a vision Reshape error);
+    they stay gated on every variant."""
+    for model in ("models/vlm/Qwen3-VL-2B/int4", "models/vlm/Qwen3.5-0.8B/int4",
+                  "models/vlm/Qwen3.5-2B/int4"):
+        errs = errors(check("vlm", model, "GPU", ns(image=["a.png"])))
+        assert any("image input" in m for m in errs), model
+
+
+def test_qwen_vl_4b_models_accept_images():
+    """The 4B Qwen VLMs describe pictures correctly on the current GenAI
+    release, so the registry must not gate their image input."""
+    assert not errors(check("vlm", "models/vlm/Qwen3-VL-4B/int4", "GPU",
+                            ns(image=["a.png"])))
+    assert not errors(check("vlm", "models/vlm/Qwen3.5-4B/int4", "GPU",
+                            ns(image=["a.png"])))
+
+
 def test_unverified_device_for_variant():
     errs = errors(check("vlm", "models/vlm/gemma-4-E2B-it/int8", "NPU", ns()))
     assert any("not a verified combination" in m for m in errs)

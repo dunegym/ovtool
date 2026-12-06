@@ -10,14 +10,19 @@ import openvino_tokenizers  # noqa: F401  (registers custom-op extension)
 from .llm import build_generation_config, compile_options, make_streamer
 
 
+def image_to_tensor(img) -> ov.Tensor:
+    """PIL image -> the tensor VLMPipeline expects: one HWC uint8 tensor per
+    image, no batch dimension (the official visual_language_chat sample on
+    every 2026.x GenAI release; resizing/normalizing is GenAI's job). An NCHW
+    [1, 3, H, W] tensor is read as a 1x3 picture instead — Gemma-4 then
+    describes a blank image, Qwen-VL fails shape validation."""
+    from PIL import Image
+    return ov.Tensor(np.ascontiguousarray(np.asarray(img.convert("RGB"))))
+
+
 def load_images(paths: list[str]) -> list[ov.Tensor]:
     from PIL import Image
-    tensors = []
-    for path in paths:
-        img = Image.open(path).convert("RGB")
-        chw = np.asarray(img).transpose(2, 0, 1)  # HWC -> CHW, uint8
-        tensors.append(ov.Tensor(chw[None, ...]))  # add batch dim, per official VLM sample
-    return tensors
+    return [image_to_tensor(Image.open(path)) for path in paths]
 
 
 def open_vlm_pipeline(model_dir: str, device: str, opts: dict | None = None,

@@ -40,16 +40,23 @@ def resolve_device(device: str) -> str:
     core = get_core()
     available = core.get_available_devices()
     upper = device.upper()
-    if upper in available:
+
+    def known(name: str) -> bool:
+        # OpenVINO >= 2026.5 lists each GPU separately (GPU.0, GPU.1, ...)
+        # on multi-GPU machines instead of a single 'GPU' entry, while Core
+        # still accepts the alias
+        return name in available or any(a.startswith(name + ".") for a in available)
+
+    if known(upper):
         return device
-    if upper.split(".")[0] in available:
+    if known(upper.split(".")[0]):
         return upper  # subdevice of an available device, e.g. GPU.1
     token, _, rest = upper.partition(":")
     if token in META_DEVICES:
         # compound form: every component must itself resolve
         comps = [c.split(".")[0].strip() for c in rest.split(",")] if rest else []
         unknown = [c for c in comps
-                   if c and c not in available and c not in META_DEVICES]
+                   if c and not known(c) and c not in META_DEVICES]
         if unknown:
             raise SystemExit(
                 f"Device '{device}' names unknown component(s) "

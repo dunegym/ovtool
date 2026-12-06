@@ -87,3 +87,24 @@ def test_awq_calibration_datasets():
     assert cfg.dataset == "textvqa" and cfg.processor == "X/Y"
     cfg = build_cfg(quant_args(awq=True, dataset="c4"))
     assert cfg.dataset == "c4"
+
+
+# ---------------- _relax_stale_version_guards (needs optimum-intel) ---------------- #
+
+def test_version_guard_relax_reaches_qwen2_vl():
+    """optimum pins Qwen2VLOpenVINOConfig to transformers <= 5.0; the relax
+    used to match only Qwen3* / Qwen2_5_VL, so 'convert vlm' refused Qwen2-VL."""
+    pytest.importorskip("optimum.intel")
+    from optimum.exporters.openvino import model_configs
+
+    from ovtool.convert import _relax_stale_version_guards
+    cls = getattr(model_configs, "Qwen2VLOpenVINOConfig", None)
+    if cls is None:
+        pytest.skip("Qwen2VLOpenVINOConfig not in this optimum-intel")
+    saved = cls.MAX_TRANSFORMERS_VERSION
+    try:
+        cls.MAX_TRANSFORMERS_VERSION = "5.0"
+        _relax_stale_version_guards()
+        assert cls.MAX_TRANSFORMERS_VERSION is None
+    finally:
+        cls.MAX_TRANSFORMERS_VERSION = saved

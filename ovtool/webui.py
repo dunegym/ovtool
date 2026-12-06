@@ -678,15 +678,14 @@ class Handler(BaseHTTPRequestHandler):
                 "vlm", SLOT.path, SLOT.device, gate) if i.level == "error"]
             if errs:
                 raise _ApiError(400, " | ".join(errs))
-            import numpy as np
             from PIL import Image
-            import openvino as ov
+
+            from .vlm import image_to_tensor
             images = []
             for b64 in body["images"]:
                 try:
                     img = Image.open(io.BytesIO(base64.b64decode(b64.split(",")[-1])))
-                    chw = np.asarray(img.convert("RGB")).transpose(2, 0, 1)
-                    images.append(ov.Tensor(chw[None, ...]))
+                    images.append(image_to_tensor(img))
                 except Exception as e:
                     raise _ApiError(400, f"bad image payload: {e}")
 

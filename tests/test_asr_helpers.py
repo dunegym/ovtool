@@ -60,3 +60,12 @@ def test_unsupported_width(tmp_path):
     g.write_bytes(bytes(data))
     with pytest.raises(SystemExit, match="sample width"):
         read_wav_16k_mono(str(g))
+
+
+def test_language_is_wrapped_as_whisper_token():
+    """GenAI < 2026.4 resolves `language` against lang_to_id keys that are the
+    wrapped tokens ('<|zh|>'); the bare code is rejected on the pinned stack."""
+    from ovtool.asr import _language_token
+    assert _language_token("zh") == "<|zh|>"
+    assert _language_token("<|zh|>") == "<|zh|>"
+    assert _language_token(" EN ") == "<|en|>"

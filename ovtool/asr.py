@@ -46,6 +46,16 @@ def read_wav_16k_mono(path: str) -> tuple[np.ndarray, int]:
     return np.clip(data, -1.0, 1.0), rate
 
 
+def _language_token(language: str) -> str:
+    """Whisper language the way GenAI resolves it: '<|zh|>'. lang_to_id comes
+    from generation_config.json with the wrapped tokens as keys; plain codes
+    are only accepted from GenAI 2026.4 on, so a bare 'zh' fails on 2026.3.1."""
+    lang = language.strip().lower()
+    if lang.startswith("<|") and lang.endswith("|>"):
+        lang = lang[2:-2].strip()
+    return f"<|{lang}|>"
+
+
 def _open_pipeline(ovgenai, model: str, device: str, opts: dict):
     """ASRPipeline where available; WhisperPipeline on older GenAI."""
     cls = getattr(ovgenai, "ASRPipeline", None) or ovgenai.WhisperPipeline
@@ -69,7 +79,7 @@ def run_asr(args: argparse.Namespace) -> None:
     pipe = _open_pipeline(ovgenai, args.model, device, compile_options(args))
     gen_kwargs = {}
     if args.language:
-        gen_kwargs["language"] = args.language
+        gen_kwargs["language"] = _language_token(args.language)
     if args.task:
         gen_kwargs["task"] = args.task
     if args.initial_prompt:

@@ -359,16 +359,18 @@ def _save_processor(args: argparse.Namespace, out: Path) -> None:
 
 def _relax_stale_version_guards() -> None:
     """optimum-intel 2.1.0 pins stale MAX_TRANSFORMERS_VERSION guards on some
-    newer architectures (e.g. the qwen3-vl text decoder is pinned to 5.0 while
-    the rest of the stack supports 5.2+), blocking export on perfectly capable
-    transformers versions. Relax those pins; the exporter still validates the
-    traced model itself."""
+    newer architectures (e.g. the qwen3-vl text decoder and the qwen2_vl
+    vision config are pinned to 5.0 while the rest of the stack supports
+    5.2+), blocking export on perfectly capable transformers versions. Relax
+    those pins for the families verified to export and run; the exporter still
+    validates the traced model itself."""
     try:
         from optimum.exporters.openvino import model_configs as ov_configs
     except ImportError:
         return
     for name in dir(ov_configs):
-        if ("Qwen3" in name or "Qwen2_5_VL" in name) and "Config" in name:
+        if ("Qwen3" in name or "Qwen2_5_VL" in name or "Qwen2VL" in name) \
+                and "Config" in name:
             cls = getattr(ov_configs, name)
             if getattr(cls, "MAX_TRANSFORMERS_VERSION", None):
                 try:
