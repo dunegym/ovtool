@@ -1,12 +1,14 @@
 """Text-to-speech generation via openvino_genai.Text2SpeechPipeline.
 
-Supports the two backends of the current openvino-genai release:
+Supports the backends of the current openvino-genai release:
 
 - SpeechT5 (microsoft/speecht5_tts + speecht5_hifigan vocoder): a default
   speaker embedding (the 7306-th cmu-arctic x-vector) is compiled into
   openvino-genai, so no voice file is needed; --speaker-embedding overrides it.
 - Kokoro (hexgrad/Kokoro-82M): a speaker embedding from the model's
   voices/*.bin pack must be passed explicitly (--speaker <name>).
+- Qwen3-TTS CustomVoice (GenAI 2026.5+): the voice is chosen by name
+  (--speaker Ryan); no embedding is involved.
 
 Audio is written as 16-bit PCM WAV (stdlib wave module, no extra dependency).
 """
@@ -23,19 +25,25 @@ import openvino_tokenizers  # noqa: F401  (registers custom-op extension)
 
 KOKORO_LANGS = ("en-us", "en-gb", "es", "fr-fr", "hi", "it", "pt-br")
 
+# CLI options each backend reads from --opt-style generation properties
+BACKEND_PARAMS = {
+    "kokoro": ("Kokoro", ("language", "speed")),
+    "speecht5": ("SpeechT5", ("minlenratio", "maxlenratio", "threshold")),
+    "qwen3-tts": ("Qwen3-TTS", ("language", "speaker", "instruct")),
+}
+
 
 def detect_backend(model_dir: str) -> str:
-    """'kokoro' | 'speecht5' from the exported artifacts."""
+    """'kokoro' | 'speecht5' | 'qwen3-tts' from the exported artifacts."""
     d = Path(model_dir)
     if (d / "voices").is_dir():
         return "kokoro"
     try:
         cfg = json.loads((d / "config.json").read_text(encoding="utf-8"))
-        if str(cfg.get("model_type", "")).lower() == "kokoro":
-            return "kokoro"
+        model_type = str(cfg.get("model_type", "")).lower()
     except (OSError, ValueError):
-        pass
-    return "speecht5"
+        model_type = ""
+    return {"kokoro": "kokoro", "qwen3_tts": "qwen3-tts"}.get(model_type, "speecht5")
 
 
 def load_speaker_embedding(path: Path, shape) -> "object":
@@ -53,9 +61,14 @@ def load_speaker_embedding(path: Path, shape) -> "object":
             f"the model's expected shape {list(shape)}: {e}") from e
 
 
-def resolve_speaker(pipe, model_dir: str, args: argparse.Namespace):
-    """--speaker-embedding file > --speaker voice name > first voice (kokoro)
+def resolve_speaker(pipe, model_dir: str, args: argparse.Namespace, backend: str | None = None):
+    """Speaker embedding for SpeechT5 / Kokoro; None for Qwen3-TTS, whose
+    CustomVoice variants take the voice name as a generation property.
+
+    --speaker-embedding file > --speaker voice name > first voice (kokoro)
     > None (SpeechT5 built-in default)."""
+    if (backend or detect_backend(model_dir)) == "qwen3-tts":
+        return None
     if args.speaker_embedding:
         return load_speaker_embedding(Path(args.speaker_embedding),
                                       pipe.get_speaker_embedding_shape())
@@ -80,20 +93,21 @@ def resolve_speaker(pipe, model_dir: str, args: argparse.Namespace):
 
 
 def _speech_props(args: argparse.Namespace, backend: str) -> dict:
-    """Backend-specific generation properties; mismatched params are dropped
-    with a warning instead of reaching the runtime."""
-    kokoro = {"language": args.language, "speed": args.speed}
-    speecht5 = {"minlenratio": args.minlenratio, "maxlenratio": args.maxlenratio,
-                "threshold": args.threshold}
-    props = {}
-    for name, v in (kokoro if backend == "kokoro" else speecht5).items():
-        if v is not None and not (name == "speed" and v == 1.0):
-            props[name] = v
-    dropped = (speecht5 if backend == "kokoro" else kokoro)
-    for name, v in dropped.items():
-        if v is not None and not (name == "speed" and v == 1.0):
-            print(f"[ovtool] warning: --{name.replace('_', '-')} applies to "
-                  f"{'SpeechT5' if backend == 'kokoro' else 'Kokoro'} models; ignoring")
+    """Backend-specific generation properties; options that belong to other
+    backends are dropped with a warning instead of reaching the runtime."""
+    given = {name: getattr(args, name, None) for name in
+             ("language", "speed", "speaker", "instruct", "minlenratio",
+              "maxlenratio", "threshold")}
+    label, used = BACKEND_PARAMS[backend]
+    props = {name: given[name] for name in used
+             if given[name] is not None and not (name == "speed" and given[name] == 1.0)}
+    for name, value in given.items():
+        if name in used or value is None or (name == "speed" and value == 1.0):
+            continue
+        owners = [other for other, (owner_label, names) in BACKEND_PARAMS.items()
+                  if other != backend and name in names]
+        print(f"[ovtool] warning: --{name.replace('_', '-')} applies to "
+              f"{' / '.join(BACKEND_PARAMS[o][0] for o in owners)} models; ignoring")
     if backend == "kokoro" and args.language not in (None,) + KOKORO_LANGS:
         print(f"[ovtool] warning: language '{args.language}' is not in the "
               f"end-to-end supported set {KOKORO_LANGS} (zh/ja need espeak-ng and "
@@ -142,7 +156,7 @@ def run_tts(args: argparse.Namespace) -> None:
     pipe = ovgenai.Text2SpeechPipeline(
         args.model, device, **({"config": opts} if opts else {}))
 
-    speaker = resolve_speaker(pipe, args.model, args)
+    speaker = resolve_speaker(pipe, args.model, args, backend)
     props = _speech_props(args, backend)
 
     import time
@@ -167,13 +181,14 @@ def run_tts(args: argparse.Namespace) -> None:
 
 
 def add_parser(sub: argparse._SubParsersAction) -> None:
-    p = sub.add_parser("tts", help="Text-to-speech generation (SpeechT5 / Kokoro)",
-                       description="Generate speech from text with a converted TTS model.\n"
+    p = sub.add_parser("tts", help="Text-to-speech generation (SpeechT5 / Kokoro / Qwen3-TTS)",
+                       description="Generate speech from a converted TTS model.\n"
                                    "Examples:\n"
                                    "  ovtool convert tts microsoft/speecht5_tts -o ./speecht5-fp16\n"
                                    "  ovtool tts -m ./speecht5-fp16 -d CPU \"Hello from ovtool\"\n"
                                    "  ovtool convert tts hexgrad/Kokoro-82M --trust-remote-code -o ./kokoro\n"
-                                   "  ovtool tts -m ./kokoro --speaker af_heart --language en-us \"Hello!\"",
+                                   "  ovtool tts -m ./kokoro --speaker af_heart --language en-us \"Hello!\"\n"
+                                   "  ovtool tts -m ./qwen3-tts-0.6b --speaker Ryan --language Chinese \"你好！\"",
                        formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("-m", "--model", required=True,
                    help="Model directory (OpenVINO IR from 'convert tts')")
@@ -181,14 +196,18 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
                    help="Inference device (default CPU; TTS on NPU is not supported)")
     p.add_argument("text", help="Text to synthesize")
     p.add_argument("--speaker", default=None, metavar="VOICE",
-                   help="Kokoro voice name, resolved to <model>/voices/<VOICE>.bin "
-                        "(default: first voice pack)")
+                   help="Kokoro: voice name, resolved to <model>/voices/<VOICE>.bin "
+                        "(default: first voice pack). Qwen3-TTS CustomVoice: speaker "
+                        "name (e.g. Ryan, Serena, Vivian)")
     p.add_argument("--speaker-embedding", default=None, metavar="FILE",
                    help="Explicit speaker-embedding .bin file (overrides --speaker; "
                         "SpeechT5: 512-float x-vector, otherwise the built-in default)")
     p.add_argument("--language", default=None,
-                   help="Kokoro G2P language: en-us / en-gb / es / fr-fr / hi / it / pt-br")
+                   help="Kokoro G2P language: en-us / en-gb / es / fr-fr / hi / it / pt-br; "
+                        "Qwen3-TTS language")
     p.add_argument("--speed", type=float, default=1.0, help="Kokoro speech speed multiplier")
+    p.add_argument("--instruct", default=None, metavar="TEXT",
+                   help="Qwen3-TTS: style instruction for the speech (e.g. 'whisper slowly')")
     p.add_argument("--minlenratio", type=float, default=None, help="SpeechT5 min length ratio")
     p.add_argument("--maxlenratio", type=float, default=None, help="SpeechT5 max length ratio")
     p.add_argument("--threshold", type=float, default=None, help="SpeechT5 stop threshold")

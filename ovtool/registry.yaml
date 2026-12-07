@@ -6,7 +6,7 @@
 #
 # Fields per entry:
 #   id            Hugging Face repo id
-#   kind          llm | vlm | image
+#   kind          llm | vlm | image | tts | asr | embed | rerank
 #   match         lowercase substrings used to associate a -m path/id with this entry
 #   variants      quantization variants with their allowed devices
 #                 (quant is auto-detected from the -m path: "sym" -> symmetric,
@@ -14,6 +14,8 @@
 #                  "awq" -> activation-aware int4)
 #   text_only     vlm only: image inputs fail for this model on the current
 #                 GenAI release (text prompts are unaffected)
+#   npu_prompt_len  vlm variant only: --max-prompt-len its pictures need on NPU;
+#                 the gate warns when a smaller budget is requested
 #
 # Every llm/vlm model below ships the full five-variant ladder:
 # int4-asym-g128 / int4-sym-g128 / int4-awq-g128 / int8 / fp16
@@ -196,6 +198,107 @@ models:
         devices: [CPU, GPU, AUTO]
         convert: "ovtool convert vlm Qwen/Qwen3-VL-4B-Instruct -o ./qwen3vl-4b-fp16 --weight-format fp16"
 
+  - id: Qwen/Qwen2-VL-2B-Instruct
+    kind: vlm
+    match: ["qwen2-vl-2b", "qwen2_vl-2b"]
+    variants:
+      int4-asym-g128:
+        devices: [CPU, GPU, AUTO]
+        convert: "ovtool convert vlm Qwen/Qwen2-VL-2B-Instruct -o ./qwen2vl-2b-int4 --weight-format int4"
+        note: ~36 tok/s on iGPU and ~29 tok/s on CPU; image input verified (the text in the picture read back exactly on GPU and CPU)
+      int4-sym-g128:
+        devices: [CPU, GPU, NPU, AUTO]
+        convert: "ovtool convert vlm Qwen/Qwen2-VL-2B-Instruct -o ./qwen2vl-2b-int4-sym --weight-format int4 --sym"
+        note: NPU-ready; image input verified on NPU (~17 tok/s) and ~31 tok/s on iGPU
+      int4-awq-g128:
+        devices: [CPU, GPU, AUTO]
+        convert: "ovtool convert vlm Qwen/Qwen2-VL-2B-Instruct -o ./qwen2vl-2b-awq --weight-format int4 --awq"
+        note: fastest — ~48 tok/s on iGPU and ~33 tok/s on CPU; image input verified on GPU and CPU (the text in the picture read back exactly) and zh answers correct; AWQ calibrates on textvqa (multimodal VLM calibration set)
+      int8:
+        devices: [CPU, GPU, AUTO]
+        convert: "ovtool convert vlm Qwen/Qwen2-VL-2B-Instruct -o ./qwen2vl-2b-int8 --weight-format int8"
+        note: ~16 tok/s on iGPU
+      fp16:
+        devices: [CPU, GPU, AUTO]
+        convert: "ovtool convert vlm Qwen/Qwen2-VL-2B-Instruct -o ./qwen2vl-2b-fp16 --weight-format fp16"
+        note: ~14 tok/s on iGPU
+
+  - id: mistralai/Ministral-3-3B-Instruct-2512
+    kind: vlm
+    match: ["ministral-3-3b-instruct", "ministral3-3b-instruct"]
+    variants:
+      int4-asym-g128:
+        devices: [CPU, GPU, AUTO]
+        convert: "ovtool convert vlm mistralai/Ministral-3-3B-Instruct-2512 -o ./ministral-3-3b-instruct-int4 --weight-format int4"
+        note: Ministral3 text + Pixtral vision (GenAI 2026.5); ~26 tok/s on iGPU and ~17 tok/s on CPU; reads the text in a test picture back exactly on GPU and CPU. The HF weights are FP8, so the export needs accelerate (in the convert extra)
+      int4-sym-g128:
+        devices: [CPU, GPU, NPU, AUTO]
+        npu_prompt_len: 2048
+        convert: "ovtool convert vlm mistralai/Ministral-3-3B-Instruct-2512 -o ./ministral-3-3b-instruct-int4-sym --weight-format int4 --sym"
+        note: ~20 tok/s on iGPU and ~18 tok/s on CPU; same answers as the asymmetric int4; NPU verified with an image (~11 tok/s) — a picture takes ~1100 prompt tokens, more than the default NPU budget, so run it with --max-prompt-len 2048
+      int4-awq-g128:
+        devices: [CPU, GPU, AUTO]
+        convert: "ovtool convert vlm mistralai/Ministral-3-3B-Instruct-2512 -o ./ministral-3-3b-instruct-awq --weight-format int4 --awq"
+        note: ~26 tok/s on iGPU and ~17 tok/s on CPU; the text in the picture read back exactly; AWQ calibrates on textvqa (multimodal VLM calibration set)
+      int8:
+        devices: [CPU, GPU, AUTO]
+        convert: "ovtool convert vlm mistralai/Ministral-3-3B-Instruct-2512 -o ./ministral-3-3b-instruct-int8 --weight-format int8"
+        note: ~13 tok/s on iGPU; the text in the picture read back exactly
+      fp16:
+        devices: [CPU, GPU, AUTO]
+        convert: "ovtool convert vlm mistralai/Ministral-3-3B-Instruct-2512 -o ./ministral-3-3b-instruct-fp16 --weight-format fp16"
+        note: ~8 tok/s on iGPU; the text in the picture read back exactly
+
+  - id: openbmb/MiniCPM-V-4.7-1B
+    kind: vlm
+    match: ["minicpm-v-4.7-1b", "minicpmv-4.7-1b", "minicpm-v-4_7-1b"]
+    variants:
+      int4-asym-g128:
+        devices: [CPU, GPU, AUTO]
+        convert: "ovtool convert vlm openbmb/MiniCPM-V-4.7-1B -o ./minicpm-v-4.7-1b-int4 --weight-format int4"
+        note: 1B on-device VLM (GenAI 2026.5); ~61 tok/s on iGPU and ~33 tok/s on CPU; reads the text in a test picture back exactly and names every shape in it, on GPU and CPU. Export needs transformers >= 5.18 in a pinned env (see README). NPU is not listed — the compile fails in the GatedDeltaNet loop (NPU compiler memory scheduler)
+      int4-sym-g128:
+        devices: [CPU, GPU, AUTO]
+        convert: "ovtool convert vlm openbmb/MiniCPM-V-4.7-1B -o ./minicpm-v-4.7-1b-int4-sym --weight-format int4 --sym"
+        note: ~43 tok/s on iGPU — slower than the asymmetric int4, and no NPU support (see the int4 note)
+      int4-awq-g128:
+        devices: [CPU, GPU, AUTO]
+        convert: "ovtool convert vlm openbmb/MiniCPM-V-4.7-1B -o ./minicpm-v-4.7-1b-awq --weight-format int4 --awq"
+        note: fastest — ~67 tok/s on iGPU and ~36 tok/s on CPU; AWQ calibrates on textvqa (multimodal VLM calibration set)
+      int8:
+        devices: [CPU, GPU, AUTO]
+        convert: "ovtool convert vlm openbmb/MiniCPM-V-4.7-1B -o ./minicpm-v-4.7-1b-int8 --weight-format int8"
+        note: ~27 tok/s on iGPU
+      fp16:
+        devices: [CPU, GPU, AUTO]
+        convert: "ovtool convert vlm openbmb/MiniCPM-V-4.7-1B -o ./minicpm-v-4.7-1b-fp16 --weight-format fp16"
+        note: ~24 tok/s on iGPU
+
+  - id: openbmb/MiniCPM-OCR-1.0
+    kind: vlm
+    match: ["minicpm-ocr"]
+    variants:
+      int4-asym-g128:
+        devices: [CPU, GPU, AUTO]
+        convert: "ovtool convert vlm openbmb/MiniCPM-OCR-1.0 -o ./minicpm-ocr-int4 --weight-format int4"
+        note: OCR specialist (GenAI 2026.5); ~65 tok/s on iGPU and ~33 tok/s on CPU; the prompt selects the job — 'Text Recognition' returns the text of a block exactly, and free-form questions about a picture are answered as well. Export needs transformers >= 5.21 in a pinned env (see README). NPU is not listed — the compile fails in the GatedDeltaNet loop (NPU compiler memory scheduler)
+      int4-sym-g128:
+        devices: [CPU, GPU, AUTO]
+        convert: "ovtool convert vlm openbmb/MiniCPM-OCR-1.0 -o ./minicpm-ocr-int4-sym --weight-format int4 --sym"
+        note: ~71 tok/s on iGPU; no NPU support (see the int4 note)
+      int4-awq-g128:
+        devices: [CPU, GPU, AUTO]
+        convert: "ovtool convert vlm openbmb/MiniCPM-OCR-1.0 -o ./minicpm-ocr-awq --weight-format int4 --awq"
+        note: fastest — ~71 tok/s on iGPU and ~33 tok/s on CPU; AWQ calibrates on textvqa (multimodal VLM calibration set)
+      int8:
+        devices: [CPU, GPU, AUTO]
+        convert: "ovtool convert vlm openbmb/MiniCPM-OCR-1.0 -o ./minicpm-ocr-int8 --weight-format int8"
+        note: ~35 tok/s on iGPU
+      fp16:
+        devices: [CPU, GPU, AUTO]
+        convert: "ovtool convert vlm openbmb/MiniCPM-OCR-1.0 -o ./minicpm-ocr-fp16 --weight-format fp16"
+        note: ~28 tok/s on iGPU
+
   - id: openbmb/MiniCPM5-1B
     kind: llm
     match: ["minicpm5-1b", "minicpm5_1b"]
@@ -241,6 +344,31 @@ models:
       fp16:
         devices: [CPU, GPU, AUTO]
         convert: "ovtool convert llm openbmb/MiniCPM5-2B -o ./minicpm5-2b-fp16 --weight-format fp16"
+
+  - id: ibm-granite/granite-4.0-micro
+    kind: llm
+    match: ["granite-4.0-micro", "granite-4_micro", "granite-4-micro"]
+    variants:
+      int4-asym-g128:
+        devices: [CPU, GPU, AUTO]
+        convert: "ovtool convert llm ibm-granite/granite-4.0-micro -o ./granite-4.0-micro-int4 --weight-format int4"
+        note: ~28 tok/s on iGPU and ~19 tok/s on CPU; hybrid Mamba-2 / transformer architecture (GenAI 2026.5); en + zh answers verified on GPU and CPU. The HF weights are FP8, so the export needs accelerate (in the convert extra). NPU is not listed — the model loads and answers correctly there, but decodes at ~0.7 tok/s on GenAI 2026.5
+      int4-sym-g128:
+        devices: [CPU, GPU, AUTO]
+        convert: "ovtool convert llm ibm-granite/granite-4.0-micro -o ./granite-4.0-micro-int4-sym --weight-format int4 --sym"
+        note: ~27 tok/s on iGPU and ~20 tok/s on CPU — on par with the asymmetric int4; too slow on NPU (~0.7 tok/s on GenAI 2026.5, see the int4 note)
+      int4-awq-g128:
+        devices: [CPU, GPU, AUTO]
+        convert: "ovtool convert llm ibm-granite/granite-4.0-micro -o ./granite-4.0-micro-awq --weight-format int4 --awq"
+        note: ~26 tok/s on iGPU and ~18 tok/s on CPU — on par with plain int4 for this model; en + zh answers verified; AWQ calibrates on wikitext
+      int8:
+        devices: [CPU, GPU, AUTO]
+        convert: "ovtool convert llm ibm-granite/granite-4.0-micro -o ./granite-4.0-micro-int8 --weight-format int8"
+        note: ~15 tok/s on iGPU
+      fp16:
+        devices: [CPU, GPU, AUTO]
+        convert: "ovtool convert llm ibm-granite/granite-4.0-micro -o ./granite-4.0-micro-fp16 --weight-format fp16"
+        note: ~8.5 tok/s on iGPU
 
   - id: stabilityai/sd-turbo
     kind: image
@@ -351,6 +479,15 @@ models:
         convert: "ovtool convert tts hexgrad/Kokoro-82M --trust-remote-code -o ./kokoro-fp16"
         note: export needs 'pip install kokoro' + --trust-remote-code; pick a voice with --speaker <name> from voices/*.bin (e.g. af_heart); languages en-us/en-gb end-to-end, es/fr-fr/hi/it/pt-br need espeak-ng, zh/ja not yet supported
 
+  - id: Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice
+    kind: tts
+    match: ["qwen3-tts-12hz-0.6b-customvoice", "qwen3-tts-0.6b"]
+    variants:
+      fp16:
+        devices: [CPU, GPU, AUTO]
+        convert: "ovtool convert tts Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice -o ./qwen3-tts-0.6b-customvoice-fp16"
+        note: GenAI 2026.5; 9 built-in voices picked by name (--speaker Ryan / Serena / Vivian / Aiden / Sohee / Ono_Anna ...); zh / en / ja / ko round-trip verified on iGPU and CPU at 24 kHz; --language takes the English name (Chinese), --instruct styles the delivery; ~0.6x realtime on iGPU. Export needs transformers==4.57.3 + torch 2.11 + 'pip install qwen-tts' (see README)
+
   - id: openai/whisper-small
     kind: asr
     match: ["whisper-small"]
@@ -363,6 +500,58 @@ models:
         devices: [CPU, GPU, AUTO]
         convert: "ovtool convert asr openai/whisper-small --weight-format int8 -o ./whisper-small-int8"
         note: identical transcripts to fp16 on the round-trip test and ~2.5x faster on iGPU — the recommended tier
+
+  - id: openai/whisper-large-v3-turbo
+    kind: asr
+    match: ["whisper-large-v3-turbo"]
+    variants:
+      fp16:
+        devices: [CPU, GPU, AUTO]
+        convert: "ovtool convert asr openai/whisper-large-v3-turbo --weight-format fp16 -o ./whisper-large-v3-turbo-fp16"
+        note: 809M-param distillation of large-v3 (GenAI 2026.5); zh+en transcripts verified, no punctuation in Chinese; ~4-6x realtime on iGPU, ~1.5x on CPU
+      int8:
+        devices: [CPU, GPU, AUTO]
+        convert: "ovtool convert asr openai/whisper-large-v3-turbo --weight-format int8 -o ./whisper-large-v3-turbo-int8"
+        note: identical transcripts to fp16; ~6-8x realtime on iGPU, ~2.8x on CPU — the recommended tier
+
+  - id: openai/whisper-large-v3
+    kind: asr
+    match: ["whisper-large-v3"]
+    variants:
+      fp16:
+        devices: [CPU, GPU, AUTO]
+        convert: "ovtool convert asr openai/whisper-large-v3 --weight-format fp16 -o ./whisper-large-v3-fp16"
+        note: 1.5B-param model (GenAI 2026.5); zh+en transcripts verified with punctuation, but no accuracy edge over turbo on the test clips (it renders 会议室 as 会议时) at half the speed; ~2.5-2.9x realtime on iGPU, ~1x on CPU
+      int8:
+        devices: [CPU, GPU, AUTO]
+        convert: "ovtool convert asr openai/whisper-large-v3 --weight-format int8 -o ./whisper-large-v3-int8"
+        note: transcripts identical to fp16; ~3.5-3.7x realtime on iGPU, ~1.6x on CPU — the recommended tier
+
+  - id: FunAudioLLM/SenseVoiceSmall
+    kind: asr
+    match: ["sensevoice"]
+    variants:
+      fp16:
+        devices: [CPU, GPU, AUTO]
+        convert: "ovtool convert asr FunAudioLLM/SenseVoiceSmall --trust-remote-code --weight-format fp16 -o ./sensevoice-small-fp16"
+        note: CTC model (GenAI 2026.5) for zh / yue / en / ja / ko; ~20-36x realtime on iGPU (accurate execution mode) and ~20x on CPU; --itn adds punctuation and normalizes numbers; --language takes the code (zh). Export needs a pinned env (see README) — 'pip install funasr' + --trust-remote-code. ovtool sets EXECUTION_MODE_HINT=ACCURACY on GPU because the default reduced-precision mode returns an empty transcript for some clips
+      int8:
+        devices: [CPU, GPU, AUTO]
+        convert: "ovtool convert asr FunAudioLLM/SenseVoiceSmall --trust-remote-code --weight-format int8 -o ./sensevoice-small-int8"
+        note: transcripts identical to fp16 on the zh + en test clips (with and without --itn); ~20-33x realtime on iGPU and ~19-26x on CPU at half the size — the recommended tier. The int8 weights are compressed straight onto the exported graph, so it converts in the same pinned env as fp16
+
+  - id: Qwen/Qwen3-ASR-0.6B
+    kind: asr
+    match: ["qwen3-asr-0.6b", "qwen3_asr-0.6b"]
+    variants:
+      fp16:
+        devices: [CPU, GPU, AUTO]
+        convert: "ovtool convert asr Qwen/Qwen3-ASR-0.6B --trust-remote-code --weight-format fp16 -o ./qwen3-asr-0.6b-fp16"
+        note: decoder ASR (GenAI 2026.5) for 30+ languages incl. zh / yue / en / ja / ko; punctuation included and language auto-detected, zh+en transcripts verified; 7-12x realtime on iGPU and ~5x on CPU; --language takes the English name (zh -> Chinese), --initial-prompt becomes the request context. Export needs transformers==4.57.6 + 'pip install qwen-asr' (see README)
+      int8:
+        devices: [CPU, GPU, AUTO]
+        convert: "ovtool convert asr Qwen/Qwen3-ASR-0.6B --trust-remote-code --weight-format int8 -o ./qwen3-asr-0.6b-int8"
+        note: transcripts identical to fp16 on the zh + en test clips; ~10-13x realtime on iGPU and ~7x on CPU at half the size — the recommended tier. The int8 weights are compressed straight onto the exported graphs, so it converts in the same pinned env as fp16
 
   - id: BAAI/bge-m3
     kind: embed
@@ -409,7 +598,7 @@ models:
       int4-asym-g128:
         devices: [CPU, GPU, AUTO]
         convert: "ovtool convert vlm google/gemma-4-E2B-it -o ./gemma4-e2b-it-int4"
-        note: instruction-tuned omni VLM (vision+audio+text; audio not wired in GenAI VLMPipeline) — text + image verified, ~26 tok/s CPU / ~20 tok/s GPU (0.5s TTFT), zh+en answers correct; E2B = effective-2B (MatFormer per-layer embeddings export)
+        note: instruction-tuned omni VLM (vision+audio+text; GenAI 2026.5 takes audio via generate(audios=...), but the artifacts in the models repo were exported before that and carry no audio encoder, and ovtool passes no audio — see README) — text + image verified, ~26 tok/s CPU / ~20 tok/s GPU (0.5s TTFT), zh+en answers correct; E2B = effective-2B (MatFormer per-layer embeddings export)
       int8:
         devices: [CPU, GPU, AUTO]
         convert: "ovtool convert vlm google/gemma-4-E2B-it -o ./gemma4-e2b-it-int8 --weight-format int8"

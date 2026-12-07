@@ -118,6 +118,40 @@ def _pick_rerank_cls():
     return cls
 
 
+def _speech_library(model: str) -> str:
+    """optimum-intel's library for a speech source: 'kokoro', 'qwen3_tts',
+    'funasr' (SenseVoiceSmall / Fun-ASR) or 'transformers'."""
+    try:
+        from optimum.intel.utils.modeling_utils import \
+            _infer_library_from_model_name_or_path
+        return _infer_library_from_model_name_or_path(model) or "transformers"
+    except ImportError:
+        return "kokoro" if "kokoro" in model.lower() else "transformers"
+    except Exception:  # optimum could not tell (e.g. a local dir without a config)
+        return "transformers"
+
+
+def _model_type(model: str) -> str:
+    """config.json model_type of a model directory or HF repo, lowercased
+    ('' when there is no config.json at all, e.g. the SenseVoiceSmall repo)."""
+    try:
+        import json
+        if Path(model).is_dir():
+            text = (Path(model) / "config.json").read_text(encoding="utf-8")
+        else:
+            from huggingface_hub import hf_hub_download
+            text = Path(hf_hub_download(model, "config.json")).read_text(encoding="utf-8")
+        return str(json.loads(text).get("model_type", "")).lower()
+    except Exception:
+        return ""
+
+
+def _is_decoder_asr(model: str) -> bool:
+    """Qwen3-ASR, Fun-ASR and SenseVoiceSmall: exported by optimum's own
+    pipeline (funasr / qwen_asr code), unlike Whisper's seq2seq path."""
+    return _model_type(model) == "qwen3_asr" or _speech_library(model) == "funasr"
+
+
 def _copy_pooling_config(args: argparse.Namespace, out: Path) -> None:
     """Preserve the sentence-transformers pooling config next to the export.
 
@@ -151,6 +185,27 @@ def _copy_pooling_config(args: argparse.Namespace, out: Path) -> None:
         if src is not None and src.is_file():
             shutil.copy2(src, out / pre)
             print(f"Preprocessor config copied ({pre}).")
+
+
+def _copy_preprocessor_config(args: argparse.Namespace, out: Path) -> None:
+    """Copy the audio preprocessor config next to an ASR export.
+
+    GenAI builds the feature extractor from preprocessor_config.json and
+    falls back to Whisper's 80 mel bands without it, so a 128-band model
+    (whisper-large-v3, -turbo) then fails validation at the first conv layer."""
+    import shutil
+
+    local = Path(args.model) / "preprocessor_config.json"
+    try:
+        if local.is_file():
+            src = local
+        else:
+            from huggingface_hub import hf_hub_download
+            src = Path(hf_hub_download(args.model, "preprocessor_config.json"))
+    except Exception:
+        return
+    shutil.copy2(src, out / src.name)
+    print(f"Preprocessor config copied ({src.name}).")
 
 
 def _compress_fp16_ir(xmls) -> None:
@@ -194,19 +249,15 @@ def _run_convert_tts(args: argparse.Namespace, out: Path, quant_cfg) -> None:
     except ImportError as e:
         raise _hint("optimum-intel") from e
 
-    kokoro = "kokoro" in args.model.lower()
+    # library inference handles the model_type-less Kokoro config
+    library_name = _speech_library(args.model)
+    kokoro, qwen3_tts = library_name == "kokoro", library_name == "qwen3_tts"
     if kokoro and not args.trust_remote_code:
         raise SystemExit("Kokoro export requires --trust-remote-code (custom "
                          "modeling code from the HF repo); the 'kokoro' pip "
                          "package is also needed at export time")
-    try:
-        # library inference handles the model_type-less Kokoro config
-        from optimum.intel.utils.modeling_utils import \
-            _infer_library_from_model_name_or_path
-        library_name = _infer_library_from_model_name_or_path(args.model)
-    except ImportError:
-        library_name = "kokoro" if kokoro else "transformers"
-    model_kwargs = None if kokoro else {"vocoder": args.vocoder}
+    # only SpeechT5 takes the HiFi-GAN vocoder
+    model_kwargs = None if kokoro or qwen3_tts else {"vocoder": args.vocoder}
     main_export(model_name_or_path=args.model, output=str(out),
                 task="text-to-audio", library_name=library_name,
                 trust_remote_code=args.trust_remote_code,
@@ -221,6 +272,73 @@ def _run_convert_tts(args: argparse.Namespace, out: Path, quant_cfg) -> None:
     elif quant_cfg is not None:  # int8 / int4 via optimum-intel (NNCF)
         _pick_tts_cls().from_pretrained(
             str(out), quantization_config=quant_cfg).save_pretrained(str(out))
+
+
+def _run_convert_asr(args: argparse.Namespace, out: Path, quant_cfg) -> None:
+    """Export a non-Whisper ASR model (Qwen3-ASR, Fun-ASR, SenseVoiceSmall).
+
+    optimum's exporter picks the task, the model split and the tokenizer
+    handling per family (SenseVoiceSmall ships a SentencePiece model instead
+    of a transformers tokenizer), so route through it the way optimum-cli
+    does, then apply the requested weight compression on the exported IRs.
+    """
+    try:
+        from optimum.exporters.openvino import main_export
+        from optimum.intel import OVConfig
+    except ImportError as e:
+        raise _hint("optimum-intel") from e
+    if not args.trust_remote_code:
+        raise SystemExit("Qwen3-ASR / Fun-ASR / SenseVoice export requires "
+                         "--trust-remote-code (the model code comes from the "
+                         "'qwen-asr' / 'funasr' packages)")
+    # optimum cannot infer the task from a local directory; the funasr branch
+    # still can (SenseVoice: CTC, Fun-ASR: the -with-past task)
+    library = _speech_library(args.model)
+    main_export(model_name_or_path=args.model, output=str(out),
+                task="auto" if library == "funasr" else "automatic-speech-recognition",
+                library_name=library,
+                trust_remote_code=True, ov_config=OVConfig(dtype="fp32"),
+                convert_tokenizer=True)  # SenseVoice's detokenizer IR comes from here
+
+    xmls = sorted(p for p in out.glob("openvino_*.xml")
+                  if p.stem not in ("openvino_tokenizer", "openvino_detokenizer"))
+    if not xmls:
+        raise SystemExit(f"ASR export produced no OpenVINO IR in {out}")
+    if args.weight_format == "fp16":
+        _compress_fp16_ir(xmls)
+    elif quant_cfg is not None:
+        _compress_weights_ir(xmls, quant_cfg)
+
+
+def _compress_weights_ir(xmls, quant_cfg) -> None:
+    """Weight-only NNCF compression of already exported IRs (int8, per channel).
+
+    optimum-intel's post-export quantization loads the model through its
+    seq2seq class, which does not know the file layouts of the GenAI 2026.5
+    ASR families, so each IR is compressed directly instead."""
+    import gc
+    import os
+
+    if quant_cfg.bits != 8:
+        raise SystemExit("only fp16 / fp32 / int8 are supported for this model family")
+    try:
+        import nncf
+        import openvino as ov
+    except ImportError as e:
+        raise _hint("optimum-intel") from e
+
+    core = ov.Core()
+    mode = nncf.CompressWeightsMode.INT8_SYM if quant_cfg.sym \
+        else nncf.CompressWeightsMode.INT8_ASYM
+    for xml in xmls:
+        compressed = nncf.compress_weights(core.read_model(str(xml)), mode=mode)
+        tmp = xml.with_name(xml.stem + ".int8.xml")
+        ov.serialize(compressed, str(tmp))
+        del compressed
+        gc.collect()  # release the mapped original .bin before replacing it
+        os.replace(tmp, xml)
+        os.replace(tmp.with_suffix(".bin"), xml.with_suffix(".bin"))
+        print(f"int8 compression applied: {xml.name}")
 
 
 def _build_quant_cfg(args: argparse.Namespace):
@@ -379,6 +497,16 @@ def _relax_stale_version_guards() -> None:
                     pass
 
 
+def _export_tip(error: Exception) -> str:
+    """The hint appended to a failed generic export."""
+    if "requires accelerate" in str(error):
+        # repos that store FP8 weights (e.g. Ministral-3) cannot load without it
+        return ("Tip: this repo stores FP8 weights — the export needs the accelerate "
+                "package (pip install -e \".[convert]\" installs it).")
+    return ("Tip: try adding --trust-remote-code for custom models, "
+            "or a different --weight-format.")
+
+
 def run_convert(args: argparse.Namespace) -> None:
     if args.kind in ("vlm", "embed"):
         _relax_stale_version_guards()
@@ -398,6 +526,16 @@ def run_convert(args: argparse.Namespace) -> None:
             _save_tokenizer(args, out)  # SpeechT5 needs openvino_tokenizer.xml
         print(f"\nDone. OpenVINO IR written to: {out.resolve()}")
         print(f"Run inference with: ovtool tts -m {out}")
+        return
+
+    if args.kind == "asr" and _is_decoder_asr(args.model):
+        _run_convert_asr(args, out, quant_cfg)
+        # SenseVoiceSmall is a CTC model: no tokenizer IR exists or is needed
+        ctc = _model_type(str(out)) == "sense_voice"
+        if not ctc and not (out / "openvino_tokenizer.xml").exists():
+            _save_tokenizer(args, out)  # only when the exporter did not convert it
+        print(f"\nDone. OpenVINO IR written to: {out.resolve()}")
+        print(f"Run inference with: ovtool asr -m {out}")
         return
 
     load_kwargs = dict(
@@ -432,9 +570,7 @@ def run_convert(args: argparse.Namespace) -> None:
     except SystemExit:
         raise
     except Exception as e:
-        raise SystemExit(f"Export failed: {e}\n"
-                         "Tip: try adding --trust-remote-code for custom models, "
-                         "or a different --weight-format.") from e
+        raise SystemExit(f"Export failed: {e}\n{_export_tip(e)}") from e
 
     if quant_cfg is None and args.weight_format == "fp16":
         # load_in_8bit=False saved the exported (bf16) weights uncompressed;
@@ -455,6 +591,8 @@ def run_convert(args: argparse.Namespace) -> None:
         _save_tokenizer(args, out)
         if args.kind == "embed":
             _copy_pooling_config(args, out)
+        if args.kind == "asr":
+            _copy_preprocessor_config(args, out)
     if args.kind == "vlm":
         _save_processor(args, out)
     print(f"\nDone. OpenVINO IR written to: {out.resolve()}")

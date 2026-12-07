@@ -5,9 +5,9 @@ A multi-purpose inference CLI built on [OpenVINO GenAI](https://github.com/openv
 - **LLM inference**: one-shot generation + interactive multi-turn chat, streaming output, full sampling controls
 - **OpenAI-compatible API server**: expose a converted LLM behind `POST /v1/chat/completions` (incl. SSE streaming), `POST /v1/completions` and `GET /v1/models`
 - **Browser WebUI**: pick any converted model, load it on a device and chat / generate images from the browser (`ovtool webui`)
-- **Multimodal (VLM) inference**: image + text Q&A (converted LLaVA / Qwen-VL / MiniCPM-V / InternVL models)
-- **Text-to-speech (TTS)**: SpeechT5 and Kokoro-82M synthesis to WAV, with speaker/voice selection, language and speed controls
-- **Speech recognition (ASR)**: Whisper-family transcription of any WAV (`ovtool asr` — auto downmix/resample, language forcing, `--task translate`, segment timestamps)
+- **Multimodal (VLM) inference**: image + text Q&A (converted LLaVA / Qwen-VL / Qwen2-VL / Ministral-3 / MiniCPM-V / InternVL models)
+- **Text-to-speech (TTS)**: SpeechT5, Kokoro-82M and Qwen3-TTS CustomVoice synthesis to WAV, with speaker/voice selection, language and speed controls
+- **Speech recognition (ASR)**: Whisper, Qwen3-ASR and SenseVoiceSmall transcription of any WAV (`ovtool asr` — auto downmix/resample, language forcing, `--task translate`, segment timestamps, `--itn` punctuation)
 - **Embeddings & reranking**: text vectorization (query/document modes, cosine retrieval ranking) and cross-encoder reranking for RAG pipelines
 - **Image generation**: Text2Image and Image2Image with the SD / SDXL / Flux families
 - **Device selection & runtime options**: CPU / GPU / NPU / AUTO / HETERO, with pass-through OpenVINO runtime properties
@@ -134,7 +134,8 @@ Lists available OpenVINO devices with full device names, driver versions, and su
 | `llm` | Text LLMs | `text-generation-with-past` |
 | `vlm` | Vision-language models | `image-text-to-text` |
 | `image` | Diffusion image generation | Auto-selected per model (SD / SDXL / Flux / LCM) |
-| `tts` | Text-to-speech (SpeechT5 / Kokoro) | `text-to-audio` (defaults to fp16 — small, quantization-sensitive models) |
+| `tts` | Text-to-speech (SpeechT5 / Kokoro / Qwen3-TTS) | `text-to-audio` (defaults to fp16 — small, quantization-sensitive models) |
+| `asr` | Speech recognition (Whisper / Qwen3-ASR / SenseVoiceSmall) | `automatic-speech-recognition` (defaults to fp16; the GenAI 2026.5 families go through optimum's own exporter) |
 | `embed` | Text embedding models (BGE / GTE / E5 / MiniLM ...) | `feature-extraction` (defaults to fp16) |
 | `rerank` | Cross-encoder rerankers (BGE-Reranker / ms-marco ...) | `text-classification` (defaults to fp16) |
 
@@ -154,6 +155,8 @@ ovtool convert vlm openbmb/MiniCPM-V-2_6 -m ./minicpmv-int4 --sym
 ovtool convert image stabilityai/sd-turbo -m ./sd-turbo-ir --weight-format int8
 ovtool convert tts microsoft/speecht5_tts -o ./speecht5-fp16
 ovtool convert tts hexgrad/Kokoro-82M --trust-remote-code -o ./kokoro
+ovtool convert asr openai/whisper-large-v3-turbo --weight-format int8 -o ./whisper-large-v3-turbo-int8
+ovtool convert llm ibm-granite/granite-4.0-micro -o ./granite-4.0-micro-awq --weight-format int4 --awq
 ```
 
 TTS notes: the SpeechT5 export automatically pulls the `speecht5_hifigan`
@@ -281,17 +284,27 @@ ovtool tts -m ./speecht5-fp16 -d CPU "Describe OpenVINO in one sentence" --out .
 
 # Kokoro: pick a voice from the model's voices/ pack (54 available)
 ovtool tts -m ./kokoro --speaker af_heart --language en-us --speed 1.0 "Hello!"
+
+# Qwen3-TTS CustomVoice (GenAI 2026.5+): voice by name, zh / en / ja / ko
+ovtool convert tts Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice -o ./qwen3-tts-0.6b-customvoice-fp16
+ovtool tts -m ./qwen3-tts-0.6b-customvoice-fp16 -d GPU --speaker Serena --language Chinese "你好！"
+ovtool tts -m ./qwen3-tts-0.6b-customvoice-fp16 -d GPU --speaker Aiden --language English \
+    --instruct "Speak slowly and softly" "Hello from ovtool."
 ```
 
-Options: `--speaker <voice>` (Kokoro voice name, e.g. `af_heart` / `am_michael`;
-default: first pack, all names listed on first run), `--speaker-embedding FILE`
+Options: `--speaker <voice>` (Kokoro voice name, e.g. `af_heart` / `am_michael`,
+default: first pack, all names listed on first run; Qwen3-TTS built-in speaker
+name — `Vivian`, `Serena`, `Uncle_Fu`, `Dylan`, `Eric`, `Ryan`, `Aiden`,
+`Ono_Anna`, `Sohee`), `--speaker-embedding FILE`
 (explicit `.bin` override — for SpeechT5 a 512-float x-vector), `--language`
 (Kokoro G2P: `en-us` / `en-gb` end-to-end; `es` / `fr-fr` / `hi` / `it` / `pt-br`
-require espeak-ng), `--speed` (Kokoro), `--minlenratio` / `--maxlenratio` /
+require espeak-ng; Qwen3-TTS: English language name such as `Chinese`),
+`--instruct TEXT` (Qwen3-TTS delivery style), `--speed` (Kokoro),
+`--minlenratio` / `--maxlenratio` /
 `--threshold` (SpeechT5 stop-behavior), `--stats`, `--out FILE` / `--out-dir`.
 Backend-specific parameters passed to the wrong backend are ignored with a
 warning. Output is 16-bit PCM mono WAV at the model's native rate
-(SpeechT5 16 kHz, Kokoro 24 kHz). **CPU is considerably faster than GPU here**
+(SpeechT5 16 kHz, Kokoro 24 kHz, Qwen3-TTS 24 kHz). **CPU is considerably faster than GPU for SpeechT5 / Kokoro**
 (verified ~10x: these are small autoregressive models where per-step iGPU
 overhead dominates). NPU is rejected by the registry (not supported upstream).
 
@@ -305,11 +318,27 @@ ovtool convert asr openai/whisper-small -o ./whisper-small-fp16   # fp16 by defa
 ovtool asr -m ./whisper-small-fp16 -d CPU recording.wav
 ovtool asr -m ./whisper-small-fp16 -d GPU zh.wav --language zh --timestamps
 ovtool asr -m ./whisper-small-fp16 -d CPU jp.wav --task translate   # -> English
+
+# the same command runs the larger Whisper tiers and the GenAI 2026.5 families
+ovtool convert asr openai/whisper-large-v3-turbo --weight-format int8 -o ./whisper-large-v3-turbo-int8
+ovtool asr -m ./whisper-large-v3-turbo-int8 -d GPU meeting.wav
+
+ovtool convert asr FunAudioLLM/SenseVoiceSmall --trust-remote-code -o ./sensevoice-small-fp16
+ovtool asr -m ./sensevoice-small-fp16 -d GPU zh.wav --language zh --itn     # zh/yue/en/ja/ko
+
+ovtool convert asr Qwen/Qwen3-ASR-0.6B --trust-remote-code -o ./qwen3-asr-0.6b-fp16
+ovtool asr -m ./qwen3-asr-0.6b-fp16 -d GPU meeting.wav                      # 30+ languages, auto-detected
 ```
 
-Multilingual models cover 99 languages (incl. zh); `.en` siblings are
-English-only but convert the same way. `--stats` reports realtime factor;
-`--initial-prompt` gives the decoder a style/hotword hint.
+Whisper models cover 99 languages (incl. zh); `.en` siblings are English-only
+but convert the same way. `--language` takes a different form per family:
+Whisper the code (`zh`), SenseVoiceSmall the code (`zh` / `yue` / `en` / `ja` /
+`ko`), Qwen3-ASR the English language name (`zh` is mapped to `Chinese`).
+`--task translate`, `--timestamps` and `--initial-prompt` are Whisper options
+(on Qwen3-ASR `--initial-prompt` becomes the request context); `--itn` turns on
+SenseVoiceSmall's punctuation and number normalization. `--stats` reports the
+realtime factor. Qwen3-ASR / SenseVoiceSmall / Fun-ASR need GenAI 2026.5 and a
+pinned export environment (known limitations #11).
 
 ### `ovtool embed` / `ovtool rerank` (Retrieval)
 
@@ -425,8 +454,8 @@ ovtool/
 ├── server.py       # OpenAI-compatible API server (serve)
 ├── webui.py/.html  # Browser UI (webui)
 ├── vlm.py          # VLMPipeline: image-text multimodal
-├── tts.py          # Text2SpeechPipeline: SpeechT5 / Kokoro speech synthesis
-├── asr.py          # ASRPipeline / WhisperPipeline: speech recognition
+├── tts.py          # Text2SpeechPipeline: SpeechT5 / Kokoro / Qwen3-TTS speech synthesis
+├── asr.py          # ASRPipeline / WhisperPipeline: Whisper / Qwen3-ASR / SenseVoiceSmall
 ├── embed.py        # TextEmbeddingPipeline / TextRerankPipeline: retrieval
 ├── rag.py          # Knowledge bases for retrieval-augmented chat (webui RAG)
 └── imagegen.py     # Text2Image / Image2Image
@@ -461,6 +490,10 @@ ovtool/
 - **google/gemma-4-E2B-it** (VLM, effective-2B MatFormer with per-layer embeddings, full five-variant ladder): ✅ text (en+zh) and **image input** verified on int4-asym-g128 — ~26 tok/s CPU, ~20 tok/s GPU with 0.5s TTFT; the repo's own `chat_template.jinja` (tool-calling capable) renders fine in GenAI
 - **VLM image input** (`ovtool vlm -i` and WebUI attachments): ✅ verified end-to-end on iGPU with a synthetic test picture — Gemma-4-E2B-it, **Qwen3-VL-4B and Qwen3.5-4B (all five variants each)** and Qwen2-VL-2B name the shapes and their colors (Qwen3-VL-4B and Qwen2-VL-2B also read the text in the picture back exactly; Qwen3.5-4B sees it but misreads individual characters); Qwen3-VL-4B int4-asym also on CPU (~14 tok/s) and int4-sym on NPU with an image (~9 tok/s warm cache). The 0.8B/2B Qwen VLMs still fail with images and stay registry-gated (known limitations #1)
 - **Python 3.13.18 with OpenVINO/GenAI 2026.5.0** (2026-12, after the dev env upgrade): the whole matrix re-run — LLM on GPU/CPU/NPU, VLM with an image on GPU/CPU/NPU, Whisper (zh/en), Kokoro + SpeechT5, embeddings (incl. Qwen3-VL-Embedding with an image), rerankers, SD-Turbo — gives the same outputs as 2026.3.1; exports with optimum-intel 2.3.0 / transformers 5.15.1 verified for Kokoro-82M, Qwen3-0.6B int4-sym and bge-small. One exception: Qwen3 LLMs on NPU (known limitation #9). The same matrix also passes on 3.13.18 with OpenVINO 2026.3.1.
+- **Models admitted with GenAI 2026.5 — speech** (2026-12, speeds measured on an idle machine): **Qwen3-ASR-0.6B** (fp16 + int8) — zh + en transcripts correct with punctuation, language auto-detected, 7-12x realtime on iGPU and ~5x on CPU (int8 ~10-13x / ~7x); **SenseVoiceSmall** (fp16 + int8) — zh + en correct, `--itn` punctuation ("开源大模型正在改变软件行业的开发方式，本地推理让数据不必上传到云端，既节省成本，也更安全。"), 20-36x realtime on iGPU and ~20x on CPU; **whisper-large-v3** (fp16 + int8) — zh + en correct with punctuation but no accuracy edge over turbo on the test clips, ~2.5-2.9x realtime on iGPU (int8 ~3.5x, ~1.6x on CPU); **whisper-large-v3-turbo** (fp16 + int8) — int8 ~6-8x realtime on iGPU, ~2.8x on CPU; **Qwen3-TTS-12Hz-0.6B-CustomVoice** (fp16) — zh / en / ja / ko round-trip verified by transcribing the output with whisper-large-v3, GPU and CPU.
+- **Qwen2-VL-2B-Instruct image input** (full five-variant ladder): ✅ reads the text in a test picture back exactly on every variant on GPU (awq ~48 tok/s, int4 ~36, int4-sym ~31, int8 ~16, fp16 ~14) and on CPU (~29 tok/s int4); int4-sym on NPU with an image ~17 tok/s.
+- **granite-4.0-micro** (LLM, hybrid Mamba-2 / transformer) and **Ministral-3-3B-Instruct-2512** (VLM, Ministral3 + Pixtral), both with the full five-variant ladder: ✅ granite — en + zh answers correct, ~28 tok/s int4 on iGPU (awq / int4-sym ~27, int8 ~15, fp16 ~8.5) and ~19 tok/s on CPU; NPU is not listed (it loads and answers correctly but decodes at ~0.7 tok/s on GenAI 2026.5). Ministral-3 — reads the text in a test picture back exactly on every variant, ~26 tok/s int4 on iGPU (int4-sym ~20, int8 ~13, fp16 ~8) and ~17 tok/s on CPU; int4-sym on NPU with an image ~11 tok/s with `--max-prompt-len 2048` (its pictures take ~1100 prompt tokens, more than the default 1024 budget). Both Hub repos store FP8 weights, so the export needs `accelerate` (in the `[convert]` extra).
+- **MiniCPM-V-4.7-1B and MiniCPM-OCR-1.0** (VLMs whose text model mixes GatedDeltaNet linear attention with full attention, both with the full five-variant ladder): ✅ MiniCPM-V-4.7-1B — a 1B on-device VLM that reads the text in a test picture back exactly and names every shape in it on every variant (GPU awq ~67 tok/s, int4 ~61, int4-sym ~43, int8 ~27, fp16 ~24; CPU ~33 tok/s int4). MiniCPM-OCR-1.0 — the task prompt `Text Recognition:` returns the picture's text exactly and free-form questions about a picture are answered too (GPU ~65-71 tok/s int4, int8 ~35, fp16 ~28; CPU ~33 tok/s int4). Neither compiles for NPU (the GatedDeltaNet loop does not fit the NPU compiler's memory scheduler), so NPU is registry-blocked for both. Their export needs transformers ≥ 5.18 / 5.21, i.e. a pinned env with `optimum-intel --no-deps` (known limitations #11).
 
 ## Known Limitations (measured 2026-09)
 
@@ -468,12 +501,14 @@ ovtool/
 2. **VLM on NPU** (re-measured 2026-09): GenAI 2026.3.1 has a real NPU VLM path (static-KV language model + `MAX_PROMPT_LEN` budget, embedder auto-fallback to CPU; chat mode replays the full history). Verified: **Qwen3-VL-2B/4B int4-sym text mode works** (`ovtool vlm -d NPU`, compile 34s/94s then cached). Two families remain broken and stay registry-blocked: **qwen3_5** (0.8B and 2B both kill the process silently during NPU compile — no Python traceback, driver recovers afterwards) and **gemma4** (compiles and generates but output is garbage on NPU while the same sym weights are correct on CPU — NPU numerics issue). Image input on NPU is verified for Qwen3-VL-4B int4-sym; the small models' image failure (see #1) is not NPU-specific.
 3. **FLUX.2-klein export**: fixed by optimum-intel 2.2.0 (FLUX.2 support PR #1809 + dynamic-sequence fix #1846; the old 2.1.0 `pos_embed` tracing failure is gone). FLUX.2-klein-4B converts and generates on iGPU (1024px/8 steps ~2m06s int8 / ~2m13s int4-g64). Note the conversion env pairing: optimum-intel 2.2.0 + diffusers 0.39 (0.40 pulls an LTX2→Gemma4Unified import chain that needs unreleased transformers) + transformers 5.5.4; transformers 5.3+ drops qwen3_5 re-conversion (`pip install transformers==5.2.0` to restore — already-converted models are unaffected). With optimum-intel 2.3.0 pip resolves transformers 5.15.x / huggingface-hub 1.x because optimum-intel caps them at `<5.16` / `<2.0`; the Qwen3-0.6B, bge-small and Kokoro exports are verified on that pairing.
 4. **optimum version guards**: optimum-intel 2.1.0 pins stale `MAX_TRANSFORMERS_VERSION` values on newer architectures such as qwen3-vl/qwen2-vl; `convert vlm` relaxes them automatically (`_relax_stale_version_guards`; 2.3.0 dropped the Qwen pins, the relax stays for older releases). qwen3_5 additionally requires transformers==5.2.x (5.3+ removed `Qwen3_5DynamicCache`, while optimum pins `<5.6`; 5.2 satisfies both).
-5. **TTS scope of the current GenAI release** (2026.3.1): only SpeechT5 and Kokoro-82M are supported by `Text2SpeechPipeline` — **Qwen3-TTS is not** (community OpenVINO conversions exist on HF but do not run through GenAI). Kokoro zh/ja voices ship in the pack but are not supported end-to-end (G2P); non-English languages (es/fr-fr/hi/it/pt-br) require espeak-ng installed.
+5. **TTS scope of the GenAI release**: 2026.3.1 runs SpeechT5 and Kokoro-82M only. GenAI 2026.5 adds **Qwen3-TTS** through the same `Text2SpeechPipeline`; the **CustomVoice** variants are wired into `ovtool tts` (voice by name, zh / en / ja / ko round-trip verified). The Base and VoiceDesign variants (reference audio or an instruction-only voice design) are not wired up yet. Kokoro zh/ja voices ship in the pack but are not supported end-to-end (G2P); non-English languages (es/fr-fr/hi/it/pt-br) require espeak-ng installed.
 6. **Gemma-4 base models ship no chat template**: `google/gemma-4-E2B` (base) carries none in any file and transformers has no Gemma4 default — GenAI chat/VLM inference then fails with `chat_template.empty()`. The `-it` sibling repo has `chat_template.jinja`; `convert vlm` warns when the export lacks a template. The base model is also not instruction-aligned (repeats itself, blank image descriptions) and is therefore not shipped in the models repo — use `-it`.
 7. **Qwen3-VL-Reranker has no GenAI pipeline** (measured 2026-10): rerank support in openvino-genai is text-only (`TextRerankPipeline`); the multimodal `EmbeddingPipeline` covers Qwen3-VL-**Embedding** but there is no VL rerank counterpart in 2026.3.1/2026.4.1 (architecture tables list `Qwen3VLModel` under embeddings only). The official OpenVINO notebook for Qwen3-VL-Reranker runs it through a **forked optimum-intel branch** (`openvino-dev-samples/optimum-intel@qwen3vl-reranker`) with a hand-written yes/no-logits scorer over `OVModelForVisualCausalLM` — not a GenAI pipeline, and not wired into ovtool. Re-evaluate when GenAI ships a multimodal rerank pipeline.
 8. **Qwen3-VL-Embedding export needs a pinned optimum commit** (2026-10): the optimum-intel **2.2.0 release** bakes the dummy-tracing sequence length into the language-model graph (runtime `reshape` error `(1,N,2048) vs pattern` for any N); the export works with the notebook-pinned commit `f48d93fd` + `transformers==5.0`. The exported IR then runs on any OpenVINO ≥ 2026.3 — only the *conversion* environment is pinned; inference is unaffected. `ovtool convert embed` copies the `preprocessor_config.json` / `video_preprocessor_config.json` the multimodal pipeline needs.
 9. **Qwen3 LLMs on NPU are ~20x slower on openvino-genai ≥ 2026.5** (measured 2026-12 on 2026.5.0.0): Qwen3-0.6B int4-sym decodes at 1.2 tok/s and Qwen3-4B int4-sym at 0.5 tok/s, against 23.8 / 9.9 tok/s on 2026.3.1. It is a runtime regression, not an export problem: the same IR is fast on 2026.3.1, a fresh export (optimum-intel 2.3.0 / transformers 5.15.1) is equally slow on 2026.5, `--max-prompt-len 1024…16384` makes no difference, and a raw `LLMPipeline(model, "NPU")` without any ovtool option reproduces it. MiniCPM5-1B (Llama arch) and the Qwen3-VL-4B language model keep their NPU speed; GPU and CPU are unaffected. **Workaround**: `pip install "openvino-genai==2026.3.1.0" "openvino==2026.3.1" "openvino-tokenizers==2026.3.1.0"` (wheels up to Python 3.14; verified on 3.13.18), or run Qwen3 on GPU/CPU.
 10. **Kokoro export on Python ≥ 3.13**: the `kokoro` package (0.9.4) and its G2P dependency `misaki` (0.9.4) declare `Requires-Python < 3.13`, so pip refuses them and falls back to the 0.7.x line, whose dependency chain then drags in a source-only numpy. They do work on 3.13.18 (G2P, `KPipeline` synthesis and the full `convert tts hexgrad/Kokoro-82M` export verified): `pip install --ignore-requires-python --no-deps kokoro==0.9.4 misaki==0.9.4`, then `pip install loguru addict espeakng-loader num2words phonemizer-fork spacy "spacy-curated-transformers<0.4"` — the 2.x line of spacy-curated-transformers needs thinc 9 / spaCy 3.9, which has no stable release. Kokoro *inference* needs none of this (phonemization runs inside GenAI).
+11. **The GenAI 2026.5 speech families and MiniCPM VLMs need pinned export environments** (measured 2026-12): their exporters insist on transformers versions that conflict with the main env (optimum-intel 2.3.0 caps it at `<5.16`), so convert them in a throw-away venv and run them with the normal install. The speech families share `torch==2.11.0 torchaudio==2.11.0 accelerate==1.12.0 optimum-intel==2.3.0 openvino==2026.5.0 openvino-genai==2026.5.0.0 openvino-tokenizers==2026.5.0.0` plus `pip install --no-deps -e .` and ovtool's own deps; then per family: **Qwen3-ASR** `transformers==4.57.6` + `pip install --no-deps qwen-asr` (+ `nagisa soynlp qwen-omni-utils librosa soundfile`); **Qwen3-TTS** `transformers==4.57.3` exactly + `pip install --no-deps qwen-tts` (+ `einops sox onnxruntime librosa`); **SenseVoiceSmall / Fun-ASR** `pip install funasr` + `--trust-remote-code` (any transformers). **MiniCPM-V-4.7-1B / MiniCPM-OCR-1.0** go the same way for the opposite reason — their architectures need transformers ≥ 5.18 / 5.21, above that cap: `torch==2.11.0 torchvision av`, then `transformers==5.21.1 optimum openvino==2026.5.0 openvino-tokenizers==2026.5.0.0 nncf==3.5.0 datasets accelerate`, then `optimum-intel==2.3.0 --no-deps` (the cap is only a pip constraint; the exporter itself carries both architectures). Inference then works on the main env (`ovtool asr` / `ovtool tts` / `ovtool vlm`, GenAI 2026.5).
+12. **Gemma-4 audio input is not in the shipped exports** (2026-12): GenAI 2026.5 added audio input for Gemma-4 — `VLMPipeline.generate(history, audios=[Tensor(...)], ...)` with mono 16 kHz float32 samples (PR #4353) — and the installed optimum-intel 2.3.0 carries the Gemma-4 audio input generators. The `vlm/Gemma-4-E2B-it` artifacts in the models repo were exported in 2026-09, before that support existed, so they contain no audio encoder; text and image input are unaffected. Using audio needs a re-export (`ovtool convert vlm google/gemma-4-E2B-it` in the current env; gated repo, so an HF login) plus audio plumbing in `ovtool vlm`, which is not implemented.
 
 ## Implementation Notes (lessons learned)
 
@@ -484,6 +519,8 @@ ovtool/
 - **VLM image tensors are `[H, W, 3]` uint8, one per image**: the official `visual_language_chat` sample passes `Tensor(np.array(pic))` on every 2026.x GenAI release — no batch dimension, no channel-first transpose; GenAI resizes and normalizes itself. An NCHW `[1, 3, H, W]` tensor is read as a 1×3 picture: Gemma-4 then describes a blank image without any error, Qwen-VL fails with `Argument shapes are inconsistent`. `vlm.image_to_tensor()` is the single place that builds them (CLI and WebUI).
 - **Whisper `language` must be the wrapped token**: GenAI < 2026.4 resolves it against `lang_to_id`, whose keys come from `generation_config.json` as `<|zh|>`; plain codes are only accepted from 2026.4 on (PR #4258). `ovtool asr` wraps `--language zh` accordingly.
 - **OpenVINO >= 2026.5 lists each GPU separately** (`GPU.0`, `GPU.1`, ...) instead of a single `GPU` entry while Core still accepts the alias; `resolve_device()` accepts a device when the bare name or any `name.N` subdevice is listed, so `-d GPU` and `HETERO:GPU,CPU` keep working.
+- **An ASR export must ship `preprocessor_config.json`**: GenAI builds the feature extractor from it and falls back to Whisper's 80 mel bands without it, so the 128-band `whisper-large-v3` / `-turbo` fail validation at the first conv layer (`Data batch channel count (80) does not match filter input channel count (128)`). `convert asr` copies the file; whisper-small only worked by coincidence because 80 is its real band count.
+- **SenseVoiceSmall needs accurate execution on GPU**: the GPU plugin runs f32 graphs in reduced precision by default and the CTC output then collapses to an empty transcript for some clips (CPU is correct). `ovtool asr` sets `EXECUTION_MODE_HINT=ACCURACY` for it on devices that expose the property (2026.5+).
 - optimum-intel 2.1.0 does not save the converted tokenizer with `save_pretrained`, so `convert` converts and saves it via openvino-tokenizers itself.
 - **optimum-intel drops `model_kwargs` on the Python export path** (`from_pretrained(export=True)` → `_export` → `main_export` forwards no kwargs), which the SpeechT5 exporter requires for the vocoder — `convert tts` therefore calls `optimum.exporters.openvino.main_export` directly, with the library inferred per model (`transformers` vs optimum-intel's `kokoro` detection, without which the model_type-less Kokoro config crashes `AutoConfig`).
 - **In-place fp16 re-serialization fails on Windows**: `core.read_model()` keeps the original `.bin` memory-mapped, so `ov.serialize` cannot reopen the same path — serialize to a sibling `.fp16.*` file, release the model, then `os.replace` over the original.

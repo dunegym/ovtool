@@ -127,3 +127,23 @@ def test_resolve_speaker_shape_mismatch(kokoro_voices, tmp_path):
 def test_resolve_speaker_no_voices_returns_none(tmp_path):
     (tmp_path / "s5").mkdir()
     assert resolve_speaker(_Pipe(), str(tmp_path / "s5"), args()) is None
+
+
+def test_qwen3_tts_backend(tmp_path, capsys):
+    """Qwen3-TTS CustomVoice: the voice is a name passed as a generation
+    property, never an embedding, so no voices/ pack is looked for."""
+    d = tmp_path / "qwen3"
+    d.mkdir()
+    (d / "config.json").write_text('{"model_type": "qwen3_tts"}', encoding="utf-8")
+    assert detect_backend(str(d)) == "qwen3-tts"
+    assert resolve_speaker(_Pipe(), str(d), args(speaker="Ryan")) is None
+    props = _speech_props(args(speaker="Ryan", language="Chinese",
+                               instruct="whisper"), "qwen3-tts")
+    assert props == {"language": "Chinese", "speaker": "Ryan", "instruct": "whisper"}
+    # the other backends' options are dropped, each with its owner named
+    _speech_props(args(speed=1.5, minlenratio=0.5), "qwen3-tts")
+    out = capsys.readouterr().out
+    assert "applies to Kokoro" in out and "applies to SpeechT5" in out
+    # --language is shared with Kokoro only
+    _speech_props(args(language="Chinese"), "speecht5")
+    assert "applies to Kokoro / Qwen3-TTS" in capsys.readouterr().out

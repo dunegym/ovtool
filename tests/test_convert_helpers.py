@@ -109,3 +109,48 @@ def test_version_guard_relax_reaches_qwen2_vl():
         assert getattr(cls, "MAX_TRANSFORMERS_VERSION", None) is None
     finally:
         cls.MAX_TRANSFORMERS_VERSION = saved
+
+
+# ---------------- ASR export helpers ---------------- #
+
+def test_copy_preprocessor_config(tmp_path):
+    """GenAI reads the mel-band count from preprocessor_config.json and falls
+    back to 80 without it, so a 128-band Whisper must ship the file."""
+    import json
+
+    from ovtool.convert import _copy_preprocessor_config
+    src, out = tmp_path / "src", tmp_path / "out"
+    src.mkdir()
+    out.mkdir()
+    args = argparse.Namespace(model=str(src))
+    _copy_preprocessor_config(args, out)  # nothing to copy, nothing to fail
+    assert not list(out.iterdir())
+    (src / "preprocessor_config.json").write_text('{"feature_size": 128}', encoding="utf-8")
+    _copy_preprocessor_config(args, out)
+    copied = json.loads((out / "preprocessor_config.json").read_text(encoding="utf-8"))
+    assert copied["feature_size"] == 128
+
+
+def test_is_decoder_asr_by_model_type(tmp_path):
+    """Whisper keeps the seq2seq export path; Qwen3-ASR goes through
+    optimum's own exporter."""
+    from ovtool.convert import _is_decoder_asr
+    d = tmp_path / "m"
+    d.mkdir()
+    assert not _is_decoder_asr(str(d))
+    (d / "config.json").write_text('{"model_type": "whisper"}', encoding="utf-8")
+    assert not _is_decoder_asr(str(d))
+    (d / "config.json").write_text('{"model_type": "qwen3_asr"}', encoding="utf-8")
+    assert _is_decoder_asr(str(d))
+
+
+def test_export_tip_names_the_missing_package_for_fp8_sources():
+    """Ministral-3 stores FP8 weights; transformers then refuses to load them
+    without accelerate, which the generic --trust-remote-code tip misses."""
+    from ovtool.convert import _export_tip
+    fp8 = ValueError("Loading an FP8 quantized model requires accelerate "
+                     "(`pip install accelerate`)")
+    assert "accelerate" in _export_tip(fp8)
+    assert "--trust-remote-code" not in _export_tip(fp8)
+    other = _export_tip(RuntimeError("Unsupported architecture foo"))
+    assert "--trust-remote-code" in other and "accelerate" not in other

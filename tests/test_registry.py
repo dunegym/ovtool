@@ -259,6 +259,104 @@ def test_qwen_vl_4b_models_accept_images():
                             ns(image=["a.png"])))
 
 
+def test_qwen2_vl_2b_accepts_images():
+    assert not errors(check("vlm", "models/vlm/Qwen2-VL-2B-Instruct/int4", "GPU",
+                            ns(image=["a.png"])))
+    assert not errors(check("vlm", "models/vlm/Qwen2-VL-2B-Instruct/int4-sym-g128",
+                            "NPU", ns(image=["a.png"])))
+
+
+def test_whisper_turbo_matches_its_own_entry():
+    """'whisper-large-v3' is a prefix of the turbo sibling's paths; the turbo
+    entry sits first in the file, so a turbo path resolves to it."""
+    assert find_entry("models/asr/whisper-large-v3-turbo/int8")["id"] == \
+        "openai/whisper-large-v3-turbo"
+    assert find_entry("models/asr/whisper-large-v3/fp16")["id"] == \
+        "openai/whisper-large-v3"
+    assert find_entry("openai/whisper-large-v3")["id"] == "openai/whisper-large-v3"
+
+
+def test_new_genai_2026_5_architectures_match_their_entries():
+    """granite-4.0-micro (LLM) and Ministral-3 (VLM) resolve by path and by repo
+    id; the unverified Ministral-3 Reasoning sibling is not covered by accident."""
+    assert find_entry("models/llm/granite-4.0-micro/int4-sym-g128")["id"] == \
+        "ibm-granite/granite-4.0-micro"
+    assert find_entry("ibm-granite/granite-4.0-micro")["id"] == "ibm-granite/granite-4.0-micro"
+    ministral = "mistralai/Ministral-3-3B-Instruct-2512"
+    assert find_entry("models/vlm/Ministral-3-3B-Instruct-2512/int8")["id"] == ministral
+    assert find_entry(ministral)["id"] == ministral
+    assert find_entry("mistralai/Ministral-3-3B-Reasoning-2512") is None
+    for kind, model in (("llm", "models/llm/granite-4.0-micro/int4-asym-g128"),
+                        ("vlm", "models/vlm/Ministral-3-3B-Instruct-2512/int4-sym-g128")):
+        assert not errors(check(kind, model, "GPU", ns(image=["a.png"]))), model
+    assert not errors(check("vlm", "models/vlm/Ministral-3-3B-Instruct-2512/int4-sym-g128",
+                            "NPU", ns(image=["a.png"])))
+
+
+def test_vlm_on_npu_warns_when_pictures_exceed_the_prompt_budget():
+    """A Ministral-3 picture takes ~1100 prompt tokens, more than the default
+    NPU budget; the gate points at --max-prompt-len before generate() rejects
+    the prompt, and stays quiet once the budget is raised."""
+    model = "models/vlm/Ministral-3-3B-Instruct-2512/int4-sym-g128"
+    issues = check("vlm", model, "NPU", ns(image=["a.png"]))
+    assert not errors(issues)
+    assert any("pass --max-prompt-len 2048" in i.message for i in issues if i.level == "warn")
+    raised = check("vlm", model, "NPU", ns(image=["a.png"], max_prompt_len=2048))
+    assert not [i for i in raised if i.level == "warn"]
+    # text-only prompts and models without the field are not affected
+    assert not [i for i in check("vlm", model, "NPU", ns()) if i.level == "warn"]
+    assert not [i for i in check("vlm", "models/vlm/Qwen3-VL-4B/int4-sym-g128", "NPU",
+                                 ns(image=["a.png"])) if i.level == "warn"]
+
+
+def test_minicpm_2026_5_vlms():
+    """Both MiniCPM VLMs take images on GPU/CPU; their GatedDeltaNet text model
+    does not compile for NPU, so the gate rejects NPU instead of a 30-minute
+    failed compile. The Qwen3.5 text-only rule must not rub off on the OCR model,
+    whose text config is qwen3_5_text."""
+    for model in ("models/vlm/MiniCPM-V-4.7-1B/int4-awq-g128",
+                  "models/vlm/MiniCPM-OCR-1.0/int4-sym-g128"):
+        assert not errors(check("vlm", model, "GPU", ns(image=["a.png"]))), model
+        assert not errors(check("vlm", model, "CPU", ns(image=["a.png"]))), model
+        errs = errors(check("vlm", model, "NPU", ns(image=["a.png"])))
+        assert any("not a verified combination" in m for m in errs), model
+    assert find_entry("openbmb/MiniCPM-V-4.7-1B")["id"] == "openbmb/MiniCPM-V-4.7-1B"
+    assert find_entry("openbmb/MiniCPM-OCR-1.0")["id"] == "openbmb/MiniCPM-OCR-1.0"
+    # the MiniCPM5 LLMs and the MiniCPM-V VLMs must not resolve to each other
+    assert find_entry("models/llm/MiniCPM5-1B/int4")["id"] == "openbmb/MiniCPM5-1B"
+    assert find_entry("openbmb/MiniCPM5-2B")["id"] == "openbmb/MiniCPM5-2B"
+
+
+def test_new_speech_models_pass_the_gate():
+    for model in ("models/asr/whisper-large-v3/int8", "models/asr/whisper-large-v3-turbo/fp16",
+                  "models/asr/SenseVoiceSmall/fp16", "models/asr/SenseVoiceSmall/int8",
+                  "models/asr/Qwen3-ASR-0.6B/fp16", "models/asr/Qwen3-ASR-0.6B/int8",
+                  "models/tts/Qwen3-TTS-12Hz-0.6B-CustomVoice/fp16"):
+        kind = "tts" if "/tts/" in model else "asr"
+        assert not errors(check(kind, model, "GPU", ns())), model
+    # a variant that was never verified still warns
+    issues = check("asr", "models/asr/SenseVoiceSmall/int4", "GPU", ns())
+    assert not errors(issues)
+    assert any("not in the registry" in i.message for i in issues if i.level == "warn")
+
+
+def test_detect_kind_new_speech_layouts(tmp_path):
+    """GenAI 2026.5 speech exports carry their family in config.json: SenseVoice
+    is one CTC graph, Qwen3-ASR an audio encoder + language model + the same
+    text-embeddings IR a VLM has, Qwen3-TTS a set of talker / codec graphs."""
+    for model_type, files, want in (
+            ("sense_voice", ["openvino_model.xml", "openvino_detokenizer.xml"], "asr"),
+            ("qwen3_asr", ["openvino_language_model.xml", "openvino_audio_encoder_model.xml",
+                           "openvino_text_embeddings_model.xml"], "asr"),
+            ("qwen3_tts", ["openvino_talker_model.xml", "openvino_codec_decoder.xml"], "tts")):
+        d = tmp_path / model_type
+        d.mkdir()
+        for name in files:
+            (d / name).write_text("<net/>", encoding="utf-8")
+        (d / "config.json").write_text(json.dumps({"model_type": model_type}), encoding="utf-8")
+        assert detect_kind(d) == want, model_type
+
+
 def test_unverified_device_for_variant():
     errs = errors(check("vlm", "models/vlm/gemma-4-E2B-it/int8", "NPU", ns()))
     assert any("not a verified combination" in m for m in errs)

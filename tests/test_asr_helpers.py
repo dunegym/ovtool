@@ -69,3 +69,26 @@ def test_language_is_wrapped_as_whisper_token():
     assert _language_token("zh") == "<|zh|>"
     assert _language_token("<|zh|>") == "<|zh|>"
     assert _language_token(" EN ") == "<|en|>"
+
+
+def test_language_name_for_decoder_asr_families():
+    """Qwen3-ASR / Fun-ASR take the English language name; unknown values
+    (e.g. a Qwen3 dialect name) go through as written."""
+    from ovtool.asr import _language_name
+    assert _language_name("zh") == "Chinese"
+    assert _language_name(" EN ") == "English"
+    assert _language_name("Chinese-Yunnan-dialect") == "Chinese-Yunnan-dialect"
+
+
+def test_detect_asr_family(tmp_path):
+    import json
+
+    from ovtool.asr import detect_asr_family
+    d = tmp_path / "m"
+    d.mkdir()
+    assert detect_asr_family(str(d)) == "whisper"  # no config.json
+    for model_type, want in (("qwen3_asr", "qwen3_asr"), ("sense_voice", "sense_voice"),
+                             ("fun_asr", "fun_asr"), ("whisper", "whisper"),
+                             ("qwen3", "whisper")):
+        (d / "config.json").write_text(json.dumps({"model_type": model_type}))
+        assert detect_asr_family(str(d)) == want, model_type

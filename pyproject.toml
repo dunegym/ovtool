@@ -40,7 +40,8 @@ Homepage = "https://github.com/dunegym/ovtool"
 Issues = "https://github.com/dunegym/ovtool/issues"
 
 [project.optional-dependencies]
-convert = ["optimum-intel[openvino]>=1.20", "onnx", "diffusers", "transformers"]
+# accelerate: FP8 checkpoints (e.g. Ministral-3) cannot be loaded for export without it
+convert = ["optimum-intel[openvino]>=1.20", "onnx", "diffusers", "transformers", "accelerate"]
 test = ["pytest>=8"]
 
 [project.scripts]

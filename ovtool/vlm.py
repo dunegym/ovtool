@@ -37,7 +37,9 @@ def open_vlm_pipeline(model_dir: str, device: str, opts: dict | None = None,
 
     opts = dict(opts or {})
     if device.upper().startswith("NPU"):
-        opts.setdefault("MAX_PROMPT_LEN", int(npu_prompt_len or 1024))
+        from .registry import NPU_VLM_DEFAULT_PROMPT_LEN
+        opts.setdefault("MAX_PROMPT_LEN",
+                        int(npu_prompt_len or NPU_VLM_DEFAULT_PROMPT_LEN))
         opts.setdefault("CACHE_DIR", model_dir.rstrip("/\\") + "/cache")
     return ovgenai.VLMPipeline(model_dir, device=device,
                                **({"config": opts} if opts else {}))

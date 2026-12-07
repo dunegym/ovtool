@@ -27,8 +27,15 @@ DEFAULT_MODELS_DIR = "./models"
 # pipeline builder cannot drift apart
 NPU_DEFAULT_PROMPT_LEN = 16384
 NPU_DEFAULT_MIN_RESPONSE = 256
+# vlm.py applies this budget on NPU when no --max-prompt-len is given; a
+# variant whose pictures need more tokens carries npu_prompt_len in the registry
+NPU_VLM_DEFAULT_PROMPT_LEN = 1024
 
 OK, WARN, ERROR = "ok", "warn", "error"
+
+# config.json model_type values of the ASR families that are not Whisper
+# exports (no encoder + decoder IR pair); must stay in sync with asr.py
+ASR_MODEL_TYPES = ("qwen3_asr", "fun_asr", "sense_voice")
 
 
 @dataclass
@@ -68,9 +75,14 @@ def detect_quant(model_str: str) -> str:
 
 
 def find_entry(model_str: str) -> dict | None:
-    s = model_str.lower()
+    s = model_str.lower().replace("\\", "/")
     for entry in load().get("models", []):
-        if s in entry["id"].lower() or any(m in s for m in entry.get("match", [])):
+        repo_id = entry["id"].lower()
+        # a repo id identifies an entry as a whole, so 'openai/whisper-large-v3'
+        # must not resolve to its -turbo sibling; the match substrings cover
+        # model directories and short names
+        if s == repo_id or repo_id + "/" in s \
+                or any(m in s for m in entry.get("match", [])):
             return entry
     return None
 
@@ -122,6 +134,8 @@ def check(kind: str, model_str: str, device: str, args: argparse.Namespace) -> l
                 msg += f" Verified {dev} variants: {'; '.join(hints)}."
             issues.append(Issue(ERROR, msg))
 
+        variant = variants.get(quant) or {}
+
     # 3) global device/kind/quant rules — every model, known or not
     for rule in global_rules:
         if rule.get("when_device") != dev:
@@ -152,6 +166,16 @@ def check(kind: str, model_str: str, device: str, args: argparse.Namespace) -> l
             ERROR,
             f"image input for {entry['id']} is known-broken on this openvino-genai release "
             "(shape validation error); run text-only prompts for now"))
+
+    need = variant.get("npu_prompt_len")
+    if dev == "NPU" and kind == "vlm" and need and getattr(args, "image", None):
+        # the static budget rejects a longer prompt inside generate()
+        have = getattr(args, "max_prompt_len", None) or NPU_VLM_DEFAULT_PROMPT_LEN
+        if have < need:
+            issues.append(Issue(
+                WARN,
+                f"pictures in {entry['id']} exceed the NPU prompt budget of {have}; "
+                f"pass --max-prompt-len {need} — the default is rejected at generate time"))
 
     if dev == "NPU" and kind == "llm":
         # keep the static response budget consistent with the requested tokens
@@ -233,6 +257,13 @@ def detect_kind(model_dir: Path) -> str | None:
         return None
     if "model_index.json" in names:
         return "image"  # diffusers pipeline (component IRs in subfolders)
+    model_type = _config_model_type(model_dir)
+    if model_type in ASR_MODEL_TYPES:
+        # checked first: a Qwen3-ASR export also carries the text-embeddings IR
+        # that would otherwise read as a VLM
+        return "asr"   # Qwen3-ASR / Fun-ASR / SenseVoiceSmall exports (GenAI 2026.5+)
+    if model_type == "qwen3_tts":
+        return "tts"   # Qwen3-TTS export: multi-component IRs
     if "openvino_vision_embeddings_model.xml" in names or \
             "openvino_text_embeddings_model.xml" in names:
         # a VL embedder (e.g. Qwen3-VL-Embedding) has the same component IRs
@@ -247,7 +278,7 @@ def detect_kind(model_dir: Path) -> str | None:
                 for n in names):
         return "asr"   # Whisper export: encoder + decoder (+with_past) IRs
     if "openvino_language_model.xml" in names or "openvino_model.xml" in names:
-        if _config_model_type(model_dir) == "kokoro" or \
+        if model_type == "kokoro" or \
                 (model_dir / "voices").is_dir():
             return "tts"  # Kokoro export: single IR + voices/*.bin packs
         arch = _config_architectures(model_dir)
